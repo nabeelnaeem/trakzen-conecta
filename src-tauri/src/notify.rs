@@ -20,7 +20,7 @@ pub const EVENT_NAVIGATE: &str = "app://navigate";
 pub const APP_USER_MODEL_ID: &str = "com.trakzen.conecta";
 
 #[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase", tag = "kind")]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "kind")]
 pub enum Route {
     Chat { peer: String },
     Mail { account_id: i64, thread_id: String },
@@ -30,12 +30,13 @@ pub enum Route {
 impl Route {
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn to_url(&self) -> String {
+        use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
         match self {
-            Route::Chat { peer } => format!("conecta://chat/{peer}"),
+            Route::Chat { peer } => format!("conecta://chat/{}", utf8_percent_encode(peer, NON_ALPHANUMERIC)),
             Route::Mail {
                 account_id,
                 thread_id,
-            } => format!("conecta://mail/{account_id}/{thread_id}"),
+            } => format!("conecta://mail/{account_id}/{}", utf8_percent_encode(thread_id, NON_ALPHANUMERIC)),
             Route::Pair { link } => link.clone(),
         }
     }
@@ -48,13 +49,21 @@ pub fn parse_route(url: &str) -> Option<Route> {
     }
     // `conecta://chat/x` parses with host "chat" and path "/x".
     let host = u.host_str().unwrap_or("");
-    let segs: Vec<&str> = u.path().trim_matches('/').split('/').filter(|s| !s.is_empty()).collect();
+    // Segments stay percent-encoded in the URL; IMAP thread ids are
+    // Message-IDs like `<abc@host>`, so they must be decoded to match.
+    let segs: Vec<String> = u
+        .path()
+        .trim_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(|s| percent_encoding::percent_decode_str(s).decode_utf8_lossy().into_owned())
+        .collect();
     match host {
-        "chat" => segs.first().map(|p| Route::Chat { peer: p.to_string() }),
+        "chat" => segs.first().map(|p| Route::Chat { peer: p.clone() }),
         "mail" => match segs.as_slice() {
             [account, thread, ..] => Some(Route::Mail {
                 account_id: account.parse().ok()?,
-                thread_id: thread.to_string(),
+                thread_id: thread.clone(),
             }),
             _ => None,
         },
@@ -165,6 +174,16 @@ pub fn show(app: &AppHandle, title: &str, body: &str, route: Option<Route>) {
 pub fn set_app_user_model_id() {
     #[cfg(windows)]
     {
+        // A toast click launches a second process that has the right to take
+        // the foreground; it only forwards its arguments and exits. Passing
+        // that right on lets the running instance actually come to the front
+        // instead of just flashing in the taskbar.
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(
+                windows::Win32::UI::WindowsAndMessaging::ASFW_ANY,
+            );
+        }
+
         use std::os::windows::ffi::OsStrExt;
         use windows::core::PCWSTR;
         use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
@@ -274,6 +293,31 @@ mod tests {
         assert!(matches!(p.take(), Some(Route::Chat { peer }) if peer == "a"));
         assert!(p.take().is_none());
         assert!(p.hold(Route::Chat { peer: "b".into() }).is_some());
+    }
+
+    #[test]
+    fn decodes_imap_thread_ids() {
+        let r = Route::Mail {
+            account_id: 3,
+            thread_id: "<10747893639200347179@google.com>".into(),
+        };
+        assert!(matches!(
+            parse_route(&r.to_url()),
+            Some(Route::Mail { account_id: 3, thread_id }) if thread_id == "<10747893639200347179@google.com>"
+        ));
+        assert!(matches!(
+            parse_route("conecta://mail/3/%3Cabc%40host%3E"),
+            Some(Route::Mail { thread_id, .. }) if thread_id == "<abc@host>"
+        ));
+    }
+
+    #[test]
+    fn serialises_the_way_the_ui_reads_it() {
+        let r = Route::Mail { account_id: 2, thread_id: "t".into() };
+        assert_eq!(
+            serde_json::to_value(&r).unwrap(),
+            serde_json::json!({"kind": "mail", "accountId": 2, "threadId": "t"})
+        );
     }
 
     #[test]
