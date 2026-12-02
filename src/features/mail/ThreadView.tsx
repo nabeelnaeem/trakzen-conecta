@@ -13,11 +13,11 @@ import { errorMessage, mail } from "../../lib/ipc";
 import { Spinner } from "../../lib/Spinner";
 import type { CalendarInvite, MessageDetail, MessageSummary } from "../../lib/types";
 import { isDark, onTheme, themePrefs } from "../../lib/theme";
-import { Archive, Clock, Forward, MessageSquare, MoreHorizontal, Reply, ReplyAll, ShieldAlert, Star, Tag, Trash2 } from "lucide-react";
+import { Archive, Clock, Forward, Inbox, MessageSquare, MoreHorizontal, Reply, ReplyAll, ShieldAlert, Star, Tag, Trash2 } from "lucide-react";
 
 export function ThreadView() {
   const s = useMail();
-  const { openId, thread, expanded, details, loadingDetail, labels, folder } = s;
+  const { openId, thread, expanded, details, detailErrors, loadingDetail, labels, folder } = s;
   const { threadMenu, setThreadMenu } = s;
   const toggleMenu = (m: NonNullable<typeof threadMenu>) => setThreadMenu(threadMenu === m ? null : m);
   const [sharePicker, setSharePicker] = useState(false);
@@ -95,45 +95,47 @@ export function ThreadView() {
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
-      <div className="flex items-center gap-1 border-b border-gray-200 px-3 py-2" ref={menusRef}>
+    <div className="@container flex h-full min-h-0 flex-col">
+      {/* Labels drop to icon-only as the pane narrows (titles keep them
+          discoverable); wrapping is the last resort so nothing is cut off. */}
+      <div className="flex flex-wrap items-center gap-1 border-b border-gray-200 px-3 py-2 [&_.btn]:shrink-0 [&_.btn]:whitespace-nowrap @max-2xl:gap-0.5 @max-2xl:px-2 @max-2xl:[&_.btn]:px-2" ref={menusRef}>
         <button className="btn" onClick={() => void s.openCompose("reply", latest.id)} title="Reply (r)">
-          <Reply size={15} /> Reply
+          <Reply size={15} /> <span className="hidden @2xl:inline">Reply</span>
         </button>
         <button className="btn" onClick={() => void s.openCompose("reply-all", latest.id)} title="Reply all (a)">
-          <ReplyAll size={15} /> Reply all
+          <ReplyAll size={15} /> <span className="hidden @2xl:inline">Reply all</span>
         </button>
         <button className="btn" onClick={() => void s.openCompose("forward", latest.id)} title="Forward (f)">
-          <Forward size={15} /> Forward
+          <Forward size={15} /> <span className="hidden @2xl:inline">Forward</span>
         </button>
         <button className="btn" onClick={() => setSharePicker(true)} title="Discuss this thread with a chat peer">
-          <MessageSquare size={15} /> Discuss
+          <MessageSquare size={15} /> <span className="hidden @4xl:inline">Discuss</span>
         </button>
         <div className="flex-1" />
 
         {inInbox && !inTrash && (
           <button className="btn btn-ghost" onClick={() => void s.act("archive", ids)} title="Archive (e)">
-            <Archive size={15} /> Archive
+            <Archive size={15} /> <span className="hidden @4xl:inline">Archive</span>
           </button>
         )}
         {inSpam ? (
           <button className="btn btn-ghost" onClick={() => void s.act("notSpam", ids)} title="Not spam">
-            Not spam
+            <ShieldAlert size={15} /> <span className="hidden @4xl:inline">Not spam</span>
           </button>
         ) : (
           !inTrash && (
             <button className="btn btn-ghost" onClick={() => void s.act("spam", ids)} title="Report spam (!)">
-              <ShieldAlert size={15} /> Spam
+              <ShieldAlert size={15} /> <span className="hidden @4xl:inline">Spam</span>
             </button>
           )
         )}
         {inTrash || inSpam ? (
           <button className="btn btn-ghost" onClick={() => void s.act("inbox", ids)} title="Move to inbox">
-            To inbox
+            <Inbox size={15} /> <span className="hidden @4xl:inline">To inbox</span>
           </button>
         ) : (
           <button className="btn btn-ghost btn-danger" onClick={() => void s.act("trash", ids)} title="Delete (#)">
-            <Trash2 size={15} /> Trash
+            <Trash2 size={15} /> <span className="hidden @4xl:inline">Trash</span>
           </button>
         )}
 
@@ -257,6 +259,11 @@ export function ThreadView() {
             m={m}
             expanded={expanded.includes(m.id)}
             detail={details[m.id]}
+            error={detailErrors[m.id]}
+            onRetry={() => {
+              useMail.setState({ expanded: useMail.getState().expanded.filter((x) => x !== m.id) });
+              void s.expand(m.id, true);
+            }}
             onToggle={() => void s.expand(m.id)}
             showImages={s.showImages}
             onReply={() => void s.openCompose("reply", m.id)}
@@ -271,6 +278,8 @@ function ThreadMessage({
   m,
   expanded,
   detail,
+  error,
+  onRetry,
   onToggle,
   showImages: showImagesDefault,
   onReply,
@@ -278,6 +287,8 @@ function ThreadMessage({
   m: MessageSummary;
   expanded: boolean;
   detail?: MessageDetail;
+  error?: string;
+  onRetry: () => void;
   onToggle: () => void;
   showImages: boolean;
   onReply: () => void;
@@ -293,6 +304,7 @@ function ThreadMessage({
   const darkNow = isDark(theme);
   const invert = darkNow && (invertOverride ?? theme.mailDark === "invert");
 
+  const isEmpty = !!detail && !detail.bodyHtml?.trim() && !detail.bodyText?.trim();
   const doc = useMemo(() => {
     if (!detail) return "";
     const body = detail.bodyHtml ?? `<pre>${escapeHtml(detail.bodyText ?? "")}</pre>`;
@@ -308,9 +320,9 @@ function ThreadMessage({
       <div className="flex cursor-pointer items-start gap-3 px-4 py-3" onClick={onToggle}>
         <SenderAvatar name={m.fromName} email={m.fromAddr} size={32} />
         <div className="min-w-0 flex-1">
-          <div className="flex items-baseline gap-2">
-            <span className={`truncate ${m.isRead ? "font-medium" : "font-semibold"}`}>{m.fromName || m.fromAddr}</span>
-            {expanded && <span className="truncate text-xs text-gray-500">&lt;{m.fromAddr}&gt;</span>}
+          <div className="flex flex-wrap items-baseline gap-x-2">
+            <span className={`min-w-0 max-w-full truncate ${m.isRead ? "font-medium" : "font-semibold"}`}>{m.fromName || m.fromAddr}</span>
+            {expanded && <span className="hidden truncate text-xs text-gray-500 @xl:inline">&lt;{m.fromAddr}&gt;</span>}
             <span className="ml-auto shrink-0 text-xs text-gray-500" title={longDate(m.date)}>
               {expanded ? longDate(m.date) : shortDate(m.date)}
             </span>
@@ -345,15 +357,26 @@ function ThreadMessage({
               </button>
             </div>
           )}
-          {darkNow && detail && (
+          {darkNow && detail && !isEmpty && (
             <div className="mx-4 mb-1 text-right text-[11px] text-gray-500">
               <button className="hover:underline" onClick={() => setInvertOverride(!invert)}>
                 {invert ? "Show original colours" : "Invert for dark mode"}
               </button>
             </div>
           )}
-          {detail ? (
+          {detail && isEmpty ? (
+            <div className="px-4 pb-3 text-sm italic text-gray-500">
+              {detail.attachments.length > 0 ? "This message has no text, only the attachments below." : "This message is empty."}
+            </div>
+          ) : detail ? (
             <AutoHeightFrame doc={doc} />
+          ) : error ? (
+            <div className="flex items-center gap-2 px-4 pb-4 text-sm text-red-700">
+              <span className="min-w-0 flex-1">Couldn't load this message: {error}</span>
+              <button className="btn text-xs" onClick={onRetry}>
+                Retry
+              </button>
+            </div>
           ) : (
             <div className="flex items-center gap-2 px-4 pb-4 text-sm text-gray-500">
               <Spinner size={14} className="text-blue-600" /> Loading…
@@ -363,7 +386,7 @@ function ThreadMessage({
             <div className="border-t border-gray-100 px-4 py-2">
               <div className="flex flex-wrap gap-2">
                 {detail.attachments.map((a) => (
-                  <div key={a.id} className="flex items-center gap-2 rounded-md border border-gray-200 bg-gray-50 px-2 py-1 text-xs">
+                  <div key={a.id} className="flex max-w-full flex-wrap items-center gap-x-2 rounded-md border border-gray-200 bg-gray-50 px-2 py-1 text-xs">
                     <span className="max-w-[220px] truncate" title={a.filename}>
                       {a.filename}
                     </span>

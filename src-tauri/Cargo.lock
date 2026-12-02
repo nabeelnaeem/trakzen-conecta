@@ -5753,13 +5753,14 @@ dependencies = [
 
 [[package]]
 name = "trakzen-conecta"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "ammonia",
  "anyhow",
  "async-trait",
  "base64 0.22.1",
  "chrono",
+ "encoding_rs",
  "futures",
  "html2text",
  "imap",
@@ -5771,6 +5772,7 @@ dependencies = [
  "mime_guess",
  "native-tls",
  "notify-rust",
+ "percent-encoding",
  "qrcode",
  "rand 0.8.8",
  "reqwest 0.12.28",

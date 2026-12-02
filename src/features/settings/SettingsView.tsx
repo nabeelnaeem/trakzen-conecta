@@ -24,7 +24,17 @@ import {
   type FontChoice,
   type Mode,
 } from "../../lib/theme";
-import { getSenderLogos, getStartIn, setSenderLogos, setStartIn, type StartIn } from "../../lib/prefs";
+import {
+  getAutoLoadMore,
+  getPrefetchBodies,
+  getSenderLogos,
+  getStartIn,
+  setAutoLoadMore,
+  setPrefetchBodies,
+  setSenderLogos,
+  setStartIn,
+  type StartIn,
+} from "../../lib/prefs";
 import type { Account, MailFilter, NewFilter, SettingsPatch, SettingsView as Settings, SmtpSecurity, StorageStats } from "../../lib/types";
 import { useChat } from "../chat/store";
 import { useMail } from "../mail/store";
@@ -467,9 +477,29 @@ function toHex(v: string): string {
 // ------------------------------------------------------------------ Mail
 
 function MailTab({ s, save }: { s: Settings; save: Save }) {
+  const [prefetch, setPrefetch] = useState(getPrefetchBodies());
+  const [autoMore, setAutoMore] = useState(getAutoLoadMore());
   return (
     <div className="space-y-5 text-sm">
       <Toggle v={s.conversationView} on={(v) => void save({ conversationView: v })} label="Conversation view (group replies into threads)" />
+      <Toggle
+        v={prefetch}
+        on={(v) => {
+          setPrefetchBodies(v);
+          setPrefetch(v);
+        }}
+        label="Download emails automatically"
+        hint="Fetches the contents of the newest messages in the background, so they open instantly and stay readable offline. Does not mark anything as read."
+      />
+      <Toggle
+        v={autoMore}
+        on={(v) => {
+          setAutoLoadMore(v);
+          setAutoMore(v);
+        }}
+        label="Load older emails automatically when scrolling"
+        hint="Replaces the Load more button at the end of the list."
+      />
       <Toggle v={s.mailShowImages} on={(v) => void save({ mailShowImages: v })} label="Always show remote images" hint="Off (the default) means senders can't tell when you open a message; you can still show images per message." />
       <div className="flex gap-6">
         <TextField label="Undo send window (seconds)" value={String(s.undoSendSeconds)} numeric width="w-28" onCommit={(v) => save({ undoSendSeconds: Math.max(0, Number(v) || 0) })} hint="0 sends immediately. Max 60." />

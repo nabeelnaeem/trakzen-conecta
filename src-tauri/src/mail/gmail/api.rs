@@ -459,10 +459,24 @@ impl GmailApi {
         let v = self
             .get_json(token, &format!("messages/{id}"), &[("format", "full")])
             .await?;
-        Ok(parse_body(&v))
+        let (mut body, deferred) = parse_body_parts(&v);
+        for d in deferred {
+            let bytes = self.get_attachment(token, id, &d.attachment_id).await?;
+            let text = decode_text(&bytes, d.charset.as_deref());
+            let slot = if d.html { &mut body.html } else { &mut body.text };
+            slot.get_or_insert_with(String::new).push_str(&text);
+        }
+        Ok(body)
     }
 
     pub async fn get_attachment(&self, token: &str, msg_id: &str, att_id: &str) -> Result<Vec<u8>> {
+        if let Some(part_id) = att_id.strip_prefix(PART_PREFIX) {
+            let v = self
+                .get_json(token, &format!("messages/{msg_id}"), &[("format", "full")])
+                .await?;
+            return inline_part_bytes(&v, part_id)
+                .ok_or_else(|| AppError::NotFound(format!("part {part_id} of message {msg_id}")));
+        }
         let v = self
             .get_json(token, &format!("messages/{msg_id}/attachments/{att_id}"), &[])
             .await?;
@@ -637,50 +651,137 @@ pub fn parse_metadata(v: &Value) -> RemoteMessage {
 }
 
 pub fn parse_body(v: &Value) -> RemoteBody {
-    let mut out = RemoteBody::default();
-    walk_part(&v["payload"], &mut out);
-    out
+    parse_body_parts(v).0
 }
 
-fn walk_part(part: &Value, out: &mut RemoteBody) {
-    let mime = part["mimeType"].as_str().unwrap_or_default();
+/// A text body part Gmail did not inline: its bytes have to be fetched
+/// like an attachment.
+pub struct DeferredText {
+    pub attachment_id: String,
+    pub html: bool,
+    pub charset: Option<String>,
+}
+
+/// The body plus any text parts that still need fetching.
+pub fn parse_body_parts(v: &Value) -> (RemoteBody, Vec<DeferredText>) {
+    let mut out = RemoteBody::default();
+    let mut deferred = Vec::new();
+    walk_part(&v["payload"], &mut out, &mut deferred);
+    (out, deferred)
+}
+
+/// Prefix for attachment ids that point at a part whose bytes Gmail sent
+/// inline (small attachments have no attachmentId).
+pub const PART_PREFIX: &str = "part:";
+
+fn charset_of(part: &Value) -> Option<String> {
+    let ct = header(part, "Content-Type")?;
+    ct.split(';').skip(1).find_map(|p| {
+        let (k, v) = p.split_once('=')?;
+        k.trim()
+            .eq_ignore_ascii_case("charset")
+            .then(|| v.trim().trim_matches('"').to_string())
+    })
+}
+
+/// Gmail hands back the part's bytes in whatever charset the sender used.
+pub fn decode_text(bytes: &[u8], charset: Option<&str>) -> String {
+    let enc = charset
+        .and_then(|c| encoding_rs::Encoding::for_label(c.as_bytes()))
+        .unwrap_or(encoding_rs::UTF_8);
+    enc.decode(bytes).0.into_owned()
+}
+
+fn is_attachment_disposition(part: &Value) -> bool {
+    header(part, "Content-Disposition")
+        .map_or(false, |d| d.trim_start().to_ascii_lowercase().starts_with("attachment"))
+}
+
+fn fallback_name(mime: &str) -> String {
+    match mime {
+        "text/calendar" => "invite.ics".into(),
+        "message/rfc822" => "message.eml".into(),
+        _ => mime_guess::get_mime_extensions_str(mime)
+            .and_then(|e| e.first())
+            .map_or_else(|| "attachment".into(), |e| format!("attachment.{e}")),
+    }
+}
+
+fn walk_part(part: &Value, out: &mut RemoteBody, deferred: &mut Vec<DeferredText>) {
+    let mime = part["mimeType"].as_str().unwrap_or_default().to_ascii_lowercase();
     let filename = part["filename"].as_str().unwrap_or_default();
     let body = &part["body"];
+    let data = body["data"].as_str();
+    let att_id = body["attachmentId"].as_str();
 
-    // Inline images sometimes come without a filename; the Content-ID is
-    // what the HTML refers to them by.
-    let content_id = header(part, "Content-ID").map(strip_angle_brackets);
-    if !filename.is_empty() || content_id.is_some() {
-        if let Some(att_id) = body["attachmentId"].as_str() {
+    let is_text_body = filename.is_empty()
+        && (mime == "text/html" || mime == "text/plain")
+        && !is_attachment_disposition(part);
+
+    if is_text_body {
+        if let Some(data) = data {
+            let bytes = B64.decode(data).unwrap_or_default();
+            let text = decode_text(&bytes, charset_of(part).as_deref());
+            let slot = if mime == "text/html" { &mut out.html } else { &mut out.text };
+            slot.get_or_insert_with(String::new).push_str(&text);
+        } else if let Some(id) = att_id {
+            // Very large bodies come back by reference only.
+            deferred.push(DeferredText {
+                attachment_id: id.to_string(),
+                html: mime == "text/html",
+                charset: charset_of(part),
+            });
+        }
+    } else if !mime.starts_with("multipart/")
+        && (data.is_some() || att_id.is_some())
+        && (!filename.is_empty()
+            || header(part, "Content-ID").is_some()
+            || is_attachment_disposition(part)
+            || !mime.starts_with("text/"))
+    {
+        // Inline images sometimes come without a filename; the Content-ID is
+        // what the HTML refers to them by. Small parts arrive inline with no
+        // attachmentId, so they are found again later by part id.
+        let remote_id = match (att_id, part["partId"].as_str()) {
+            (Some(id), _) => Some(id.to_string()),
+            (None, Some(pid)) => Some(format!("{PART_PREFIX}{pid}")),
+            (None, None) => None,
+        };
+        if let Some(remote_id) = remote_id {
+            let content_id = header(part, "Content-ID").map(strip_angle_brackets);
             out.attachments.push(RemoteAttachment {
-                remote_id: att_id.to_string(),
-                filename: if filename.is_empty() { "inline".into() } else { filename.to_string() },
-                mime_type: if mime.is_empty() {
-                    "application/octet-stream".into()
+                remote_id,
+                filename: if !filename.is_empty() {
+                    filename.to_string()
+                } else if content_id.is_some() {
+                    "inline".into()
                 } else {
-                    mime.to_string()
+                    fallback_name(&mime)
                 },
+                mime_type: if mime.is_empty() { "application/octet-stream".into() } else { mime.clone() },
                 size: body["size"].as_i64().unwrap_or(0),
                 content_id,
             });
-        }
-    } else if let Some(data) = body["data"].as_str() {
-        let decoded = B64
-            .decode(data)
-            .map(|b| String::from_utf8_lossy(&b).into_owned())
-            .unwrap_or_default();
-        match mime {
-            "text/html" => out.html.get_or_insert_with(String::new).push_str(&decoded),
-            "text/plain" => out.text.get_or_insert_with(String::new).push_str(&decoded),
-            _ => {}
         }
     }
 
     if let Some(parts) = part["parts"].as_array() {
         for p in parts {
-            walk_part(p, out);
+            walk_part(p, out, deferred);
         }
     }
+}
+
+/// Finds the part with `part_id` and decodes the bytes Gmail inlined for it.
+pub fn inline_part_bytes(v: &Value, part_id: &str) -> Option<Vec<u8>> {
+    fn find<'a>(p: &'a Value, id: &str) -> Option<&'a Value> {
+        if p["partId"].as_str() == Some(id) {
+            return Some(p);
+        }
+        p["parts"].as_array()?.iter().find_map(|c| find(c, id))
+    }
+    let part = find(&v["payload"], part_id)?;
+    B64.decode(part["body"]["data"].as_str()?).ok()
 }
 
 /// Gmail's snippet field is HTML-escaped, and marketing mail pads its
@@ -728,6 +829,54 @@ pub fn clean_snippet(s: &str) -> String {
     }
     // A trailing ellipsis only ever marks Gmail's own truncation.
     out.trim().trim_end_matches('…').trim_end().to_string()
+}
+
+#[cfg(test)]
+mod body_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn b64(s: &[u8]) -> String {
+        B64.encode(s)
+    }
+
+    #[test]
+    fn a_message_that_is_only_a_small_attachment_keeps_it() {
+        // DMARC reports: the whole message is one zip Gmail sends inline.
+        let v = json!({"payload": {
+            "partId": "", "mimeType": "application/zip", "filename": "google.com!example.com!1.zip",
+            "headers": [{"name": "Content-Disposition", "value": "attachment; filename=\"google.com!example.com!1.zip\""}],
+            "body": {"size": 3, "data": b64(b"PK\x03")}
+        }});
+        let (body, deferred) = parse_body_parts(&v);
+        assert!(deferred.is_empty());
+        assert_eq!(body.attachments.len(), 1);
+        assert_eq!(body.attachments[0].remote_id, "part:");
+        assert_eq!(inline_part_bytes(&v, "").unwrap(), b"PK\x03");
+    }
+
+    #[test]
+    fn html_with_a_content_id_is_still_the_body() {
+        let v = json!({"payload": {"mimeType": "multipart/alternative", "parts": [
+            {"partId": "0", "mimeType": "text/plain", "filename": "", "headers": [], "body": {"data": b64(b"hi")}},
+            {"partId": "1", "mimeType": "text/html", "filename": "",
+             "headers": [{"name": "Content-ID", "value": "<body@x>"}, {"name": "Content-Type", "value": "text/html; charset=\"ISO-8859-1\""}],
+             "body": {"data": b64(b"<p>caf\xe9</p>")}}
+        ]}});
+        let (body, _) = parse_body_parts(&v);
+        assert_eq!(body.html.as_deref(), Some("<p>caf\u{e9}</p>"));
+        assert_eq!(body.text.as_deref(), Some("hi"));
+        assert!(body.attachments.is_empty());
+    }
+
+    #[test]
+    fn large_bodies_are_fetched_by_reference() {
+        let v = json!({"payload": {"mimeType": "text/html", "filename": "", "headers": [], "body": {"attachmentId": "ANGj", "size": 900000}}});
+        let (body, deferred) = parse_body_parts(&v);
+        assert!(body.html.is_none() && body.attachments.is_empty());
+        assert_eq!(deferred.len(), 1);
+        assert!(deferred[0].html);
+    }
 }
 
 #[cfg(test)]

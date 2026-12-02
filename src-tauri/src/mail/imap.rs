@@ -917,14 +917,23 @@ fn walk_parts(p: &mailparse::ParsedMail, path: &str, out: &mut RemoteBody) {
         .iter()
         .find(|h| h.get_key_ref().eq_ignore_ascii_case("Content-ID"))
         .map(|h| strip_angle_brackets(&h.get_value()));
-    let is_attachment = disposition.disposition == mailparse::DispositionType::Attachment
-        || (disposition.disposition == mailparse::DispositionType::Inline && content_id.is_some())
-        || (filename.is_some() && !ct.starts_with("text/") && !ct.starts_with("multipart/"));
+    let explicit_attachment = disposition.disposition == mailparse::DispositionType::Attachment;
+    // Some senders put a Content-ID on every part, including the HTML body.
+    let is_text_body = (ct == "text/html" || ct == "text/plain") && filename.is_none() && !explicit_attachment;
+    let is_attachment = !is_text_body
+        && !ct.starts_with("multipart/")
+        && (explicit_attachment
+            || content_id.is_some()
+            || filename.is_some()
+            || (p.subparts.is_empty() && !ct.is_empty() && !ct.starts_with("text/")));
 
-    if is_attachment && !path.is_empty() {
+    // A message can be nothing but an attachment (DMARC reports are a bare
+    // zip); its part path is then empty, which fetch_attachment reads as the
+    // whole message.
+    if is_attachment {
         out.attachments.push(RemoteAttachment {
             remote_id: path.to_string(),
-            filename: filename.unwrap_or_else(|| "inline".into()),
+            filename: filename.unwrap_or_else(|| if content_id.is_some() { "inline".into() } else { "attachment".into() }),
             mime_type: if ct.is_empty() { "application/octet-stream".into() } else { ct.clone() },
             size: p.get_body_raw().map(|b| b.len() as i64).unwrap_or(0),
             content_id,
@@ -1010,6 +1019,27 @@ mod tests {
         let m = message_from_header(id, Role::Inbox, &[], Some(5), header);
         assert_eq!(m.date, 5);
         assert!(!m.is_read);
+    }
+
+    #[test]
+    fn a_bare_attachment_message_lists_the_attachment() {
+        let raw = b"From: noreply-dmarc-support@google.com\r\nSubject: Report domain: example.com\r\nMIME-Version: 1.0\r\nContent-Type: application/zip; name=\"r.zip\"\r\nContent-Disposition: attachment; filename=\"r.zip\"\r\nContent-Transfer-Encoding: base64\r\n\r\nUEsDBA==\r\n";
+        let parsed = mailparse::parse_mail(raw).unwrap();
+        let mut out = RemoteBody::default();
+        walk_parts(&parsed, "", &mut out);
+        assert_eq!(out.attachments.len(), 1);
+        assert_eq!(out.attachments[0].filename, "r.zip");
+        assert_eq!(out.attachments[0].remote_id, "");
+    }
+
+    #[test]
+    fn html_with_a_content_id_is_the_body() {
+        let raw = b"Content-Type: multipart/alternative; boundary=b\r\n\r\n--b\r\nContent-Type: text/html; charset=utf-8\r\nContent-ID: <x@y>\r\nContent-Disposition: inline\r\n\r\n<p>hi</p>\r\n--b--\r\n";
+        let parsed = mailparse::parse_mail(raw).unwrap();
+        let mut out = RemoteBody::default();
+        walk_parts(&parsed, "", &mut out);
+        assert!(out.attachments.is_empty());
+        assert_eq!(out.html.as_deref().map(str::trim), Some("<p>hi</p>"));
     }
 
     #[test]
