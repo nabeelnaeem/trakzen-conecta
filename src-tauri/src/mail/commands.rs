@@ -763,12 +763,8 @@ async fn load_message(state: &AppState, message_id: i64) -> Result<MessageDetail
     let account = state.mail.get_account(detail.summary.account_id)?;
     let provider = state.providers.provider_for(&account.provider)?;
 
-    if !state.mail.body_fetched(message_id)? {
-        let mut body = provider
-            .fetch_body(&account, &detail.summary.remote_id)
-            .await?;
-        body.html = body.html.as_deref().map(sanitize::html);
-        state.mail.set_body(message_id, &body)?;
+    if needs_body(state, &detail)? {
+        fetch_and_store_body(state, &account, &provider, &detail).await?;
         detail = state.mail.get_message(message_id)?;
     }
 
@@ -828,6 +824,47 @@ async fn load_message(state: &AppState, message_id: i64) -> Result<MessageDetail
         }
     }
     Ok(detail)
+}
+
+/// Earlier versions cached some messages with nothing in them (parts they
+/// could not read), so an empty cached body is fetched again.
+fn needs_body(state: &AppState, detail: &MessageDetail) -> Result<bool> {
+    let empty = detail.body_html.as_deref().map_or(true, |h| h.trim().is_empty())
+        && detail.body_text.as_deref().map_or(true, |t| t.trim().is_empty())
+        && detail.attachments.is_empty();
+    Ok(empty || !state.mail.body_fetched(detail.summary.id)?)
+}
+
+async fn fetch_and_store_body(
+    state: &AppState,
+    account: &Account,
+    provider: &std::sync::Arc<dyn super::MailProvider>,
+    detail: &MessageDetail,
+) -> Result<()> {
+    let mut body = provider.fetch_body(account, &detail.summary.remote_id).await?;
+    body.html = body.html.as_deref().map(sanitize::html);
+    state.mail.set_body(detail.summary.id, &body)
+}
+
+/// Downloads and caches bodies without opening (or marking read) the
+/// messages, so they show instantly later. Failures are skipped: opening
+/// the message retries and reports them.
+#[tauri::command]
+pub async fn mail_prefetch_bodies(state: State<'_, AppState>, message_ids: Vec<i64>) -> Result<usize> {
+    let mut fetched = 0;
+    for id in message_ids {
+        let Ok(detail) = state.mail.get_message(id) else { continue };
+        if !needs_body(&state, &detail)? {
+            continue;
+        }
+        let account = state.mail.get_account(detail.summary.account_id)?;
+        let provider = state.providers.provider_for(&account.provider)?;
+        match fetch_and_store_body(&state, &account, &provider, &detail).await {
+            Ok(()) => fetched += 1,
+            Err(e) => tracing::debug!(%e, id, "prefetch failed"),
+        }
+    }
+    Ok(fetched)
 }
 
 /// Swaps `cid:` image references for the embedded parts they point at, as

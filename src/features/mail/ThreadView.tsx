@@ -17,7 +17,7 @@ import { Archive, Clock, Forward, MessageSquare, MoreHorizontal, Reply, ReplyAll
 
 export function ThreadView() {
   const s = useMail();
-  const { openId, thread, expanded, details, loadingDetail, labels, folder } = s;
+  const { openId, thread, expanded, details, detailErrors, loadingDetail, labels, folder } = s;
   const { threadMenu, setThreadMenu } = s;
   const toggleMenu = (m: NonNullable<typeof threadMenu>) => setThreadMenu(threadMenu === m ? null : m);
   const [sharePicker, setSharePicker] = useState(false);
@@ -257,6 +257,11 @@ export function ThreadView() {
             m={m}
             expanded={expanded.includes(m.id)}
             detail={details[m.id]}
+            error={detailErrors[m.id]}
+            onRetry={() => {
+              useMail.setState({ expanded: useMail.getState().expanded.filter((x) => x !== m.id) });
+              void s.expand(m.id, true);
+            }}
             onToggle={() => void s.expand(m.id)}
             showImages={s.showImages}
             onReply={() => void s.openCompose("reply", m.id)}
@@ -271,6 +276,8 @@ function ThreadMessage({
   m,
   expanded,
   detail,
+  error,
+  onRetry,
   onToggle,
   showImages: showImagesDefault,
   onReply,
@@ -278,6 +285,8 @@ function ThreadMessage({
   m: MessageSummary;
   expanded: boolean;
   detail?: MessageDetail;
+  error?: string;
+  onRetry: () => void;
   onToggle: () => void;
   showImages: boolean;
   onReply: () => void;
@@ -293,6 +302,7 @@ function ThreadMessage({
   const darkNow = isDark(theme);
   const invert = darkNow && (invertOverride ?? theme.mailDark === "invert");
 
+  const isEmpty = !!detail && !detail.bodyHtml?.trim() && !detail.bodyText?.trim();
   const doc = useMemo(() => {
     if (!detail) return "";
     const body = detail.bodyHtml ?? `<pre>${escapeHtml(detail.bodyText ?? "")}</pre>`;
@@ -345,15 +355,26 @@ function ThreadMessage({
               </button>
             </div>
           )}
-          {darkNow && detail && (
+          {darkNow && detail && !isEmpty && (
             <div className="mx-4 mb-1 text-right text-[11px] text-gray-500">
               <button className="hover:underline" onClick={() => setInvertOverride(!invert)}>
                 {invert ? "Show original colours" : "Invert for dark mode"}
               </button>
             </div>
           )}
-          {detail ? (
+          {detail && isEmpty ? (
+            <div className="px-4 pb-3 text-sm italic text-gray-500">
+              {detail.attachments.length > 0 ? "This message has no text, only the attachments below." : "This message is empty."}
+            </div>
+          ) : detail ? (
             <AutoHeightFrame doc={doc} />
+          ) : error ? (
+            <div className="flex items-center gap-2 px-4 pb-4 text-sm text-red-700">
+              <span className="min-w-0 flex-1">Couldn't load this message: {error}</span>
+              <button className="btn text-xs" onClick={onRetry}>
+                Retry
+              </button>
+            </div>
           ) : (
             <div className="flex items-center gap-2 px-4 pb-4 text-sm text-gray-500">
               <Spinner size={14} className="text-blue-600" /> Loading…

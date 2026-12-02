@@ -443,6 +443,7 @@ pub fn run() {
             mail::commands::mail_search,
             mail::commands::mail_unread_count,
             mail::commands::mail_get_message,
+            mail::commands::mail_prefetch_bodies,
             mail::commands::mail_set_flags,
             mail::commands::mail_trash,
             mail::commands::mail_archive,
