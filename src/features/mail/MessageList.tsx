@@ -5,6 +5,8 @@ import { shortDate } from "../../lib/format";
 import { Spinner } from "../../lib/Spinner";
 import type { SnoozedMessage } from "../../lib/types";
 import { Paperclip, Star } from "lucide-react";
+import { useEffect, useRef } from "react";
+import { getAutoLoadMore } from "../../lib/prefs";
 
 export function MessageList() {
   const {
@@ -23,6 +25,19 @@ export function MessageList() {
     toggleSelect,
     serverSearch,
   } = useMail();
+
+  const endRef = useRef<HTMLLIElement>(null);
+  // Optional infinite scroll: the end-of-list row loads the next page as it
+  // comes into view.
+  useEffect(() => {
+    const el = endRef.current;
+    if (!el || !hasMore || !getAutoLoadMore()) return;
+    const io = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting) && !useMail.getState().fetching) void loadMore();
+    }, { rootMargin: "400px" });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [hasMore, loadMore, messages.length]);
 
   const userLabelIds = new Set(labels.filter((l) => l.kind === "user").map((l) => l.remoteId));
   const selectedSet = new Set(selected);
@@ -112,7 +127,7 @@ export function MessageList() {
         );
       })}
       {!search && !serverSearch && (
-        <li className="flex justify-center p-3">
+        <li ref={endRef} className="flex justify-center p-3">
           {fetching ? (
             <span className="inline-flex items-center gap-2 text-xs text-gray-500">
               <Spinner size={14} className="text-blue-600" /> Loading more…

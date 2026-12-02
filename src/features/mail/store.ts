@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { errorMessage, mail, settings } from "../../lib/ipc";
 import { asSoundName, notify, notifyPrefs } from "../../lib/notify";
 import { activeTab } from "../../lib/activeTab";
+import { getPrefetchBodies } from "../../lib/prefs";
 import type {
   Account,
   Category,
@@ -62,6 +63,35 @@ const UNDO_MS = 8000;
 
 const threadKey = (m: MessageSummary) => m.threadId ?? m.remoteId;
 
+// Background body downloads: the newest rows of whatever list is showing.
+// Each id is tried once per session; opening a message retries on its own.
+const PREFETCH_ROWS = 40;
+const prefetchTried = new Set<number>();
+let prefetchRunning = false;
+const retriedOnce = new Set<number>();
+
+async function prefetchVisible() {
+  if (prefetchRunning || !getPrefetchBodies() || !navigator.onLine) return;
+  prefetchRunning = true;
+  try {
+    for (;;) {
+      const ids = useMail
+        .getState()
+        .messages.slice(0, PREFETCH_ROWS)
+        .map((m) => m.id)
+        .filter((id) => !prefetchTried.has(id) && !useMail.getState().details[id])
+        .slice(0, 10);
+      if (ids.length === 0) break;
+      ids.forEach((id) => prefetchTried.add(id));
+      await mail.prefetchBodies(ids);
+    }
+  } catch (e) {
+    console.warn("prefetch:", e);
+  } finally {
+    prefetchRunning = false;
+  }
+}
+
 const viewKey = (s: Pick<MailState, "activeAccountId" | "folder" | "category" | "label" | "search" | "conversations" | "serverSearch">) =>
   [s.activeAccountId, s.folder, s.category, s.label, s.search, s.conversations, s.serverSearch].join("|");
 
@@ -82,6 +112,8 @@ interface MailState {
   thread: MessageSummary[];
   expanded: number[];
   details: Record<number, MessageDetail>;
+  /** Why a message body could not be loaded, by message id. */
+  detailErrors: Record<number, string>;
   loadingDetail: boolean;
   // Multi-select (ids of list rows).
   selected: number[];
@@ -332,6 +364,7 @@ export const useMail = create<MailState>((set, get) => ({
   thread: [],
   expanded: [],
   details: {},
+  detailErrors: {},
   loadingDetail: false,
   selected: [],
   syncing: {},
@@ -593,7 +626,10 @@ export const useMail = create<MailState>((set, get) => ({
           : mail.listMessages(activeAccountId, get().query(), 5000, 0, conversations),
         mail.unreadCount(activeAccountId),
       ]);
-      if (current()) set({ messages, unread });
+      if (current()) {
+        set({ messages, unread });
+        void prefetchVisible();
+      }
     } catch (e) {
       if (current()) set({ error: errorMessage(e) });
     }
@@ -701,7 +737,9 @@ export const useMail = create<MailState>((set, get) => ({
 
   openThread: async (accountId, threadId) => {
     try {
-      if (get().activeAccountId !== accountId) get().setAccount(accountId);
+      // The unified inbox already shows every account; stay in it.
+      const active = get().activeAccountId;
+      if (active !== accountId && active !== 0) get().setAccount(accountId);
       const thread = await mail.listThread(accountId, threadId);
       if (thread.length === 0) {
         set({ error: "That conversation is not in the local cache yet." });
@@ -762,8 +800,24 @@ export const useMail = create<MailState>((set, get) => ({
         refreshUnread();
         void get().loadLabels();
       }
+      if (get().detailErrors[mid]) {
+        const rest = { ...get().detailErrors };
+        delete rest[mid];
+        set({ detailErrors: rest });
+      }
     } catch (e) {
-      set({ error: errorMessage(e) });
+      set({ detailErrors: { ...get().detailErrors, [mid]: errorMessage(e) } });
+      // Most failures are a dropped connection or a busy server; one quiet
+      // retry clears them before anyone has to click.
+      if (!retriedOnce.has(mid)) {
+        retriedOnce.add(mid);
+        window.setTimeout(() => {
+          if (get().expanded.includes(mid) && !get().details[mid]) {
+            set({ expanded: get().expanded.filter((x) => x !== mid) });
+            void get().expand(mid, true);
+          }
+        }, 2000);
+      }
     }
   },
 

@@ -96,6 +96,7 @@ export const mail = {
     invoke<MessageSummary[]>("mail_search", { accountId, query }),
   unreadCount: (accountId: number) => invoke<number>("mail_unread_count", { accountId }),
   getMessage: (messageId: number) => invoke<MessageDetail>("mail_get_message", { messageId }),
+  prefetchBodies: (messageIds: number[]) => invoke<number>("mail_prefetch_bodies", { messageIds }),
   setFlags: (messageId: number, flags: FlagChange) =>
     invoke<void>("mail_set_flags", { messageId, flags }),
   trash: (messageId: number) => invoke<void>("mail_trash", { messageId }),
