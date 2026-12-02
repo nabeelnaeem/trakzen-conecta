@@ -7,6 +7,7 @@ import type { SnoozedMessage } from "../../lib/types";
 import { Paperclip, Star } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { getAutoLoadMore } from "../../lib/prefs";
+import { accountTags } from "./accountTag";
 
 export function MessageList() {
   const {
@@ -24,7 +25,10 @@ export function MessageList() {
     selected,
     toggleSelect,
     serverSearch,
+    accounts,
+    activeAccountId,
   } = useMail();
+  const tags = activeAccountId === 0 && accounts.length > 1 ? accountTags(accounts) : null;
 
   const endRef = useRef<HTMLLIElement>(null);
   // Optional infinite scroll: the end-of-list row loads the next page as it
@@ -67,6 +71,7 @@ export function MessageList() {
         const chips = m.labels.filter((l) => userLabelIds.has(l) && l !== label).slice(0, 2);
         const unread = !m.isRead || m.threadUnread > 0;
         const until = (m as SnoozedMessage).until;
+        const tag = tags?.get(m.accountId);
         return (
           <li
             key={m.id}
@@ -77,6 +82,8 @@ export function MessageList() {
               }
               void open(m.id);
             }}
+            style={tag ? { boxShadow: `inset 4px 0 0 ${tag.color}` } : undefined}
+            title={tag ? accounts.find((a) => a.id === m.accountId)?.email : undefined}
             className={`group flex cursor-pointer gap-2 border-b border-gray-100 px-2 py-2 ${
               isOpen ? "bg-blue-50" : isSel ? "bg-blue-50/60" : unread ? "bg-white hover:bg-gray-50" : "bg-gray-50/40 hover:bg-gray-50"
             }`}
@@ -108,6 +115,14 @@ export function MessageList() {
                   {m.fromName || m.fromAddr}
                   {m.threadCount > 1 && <span className="ml-1 font-normal text-gray-500">{m.threadCount}</span>}
                 </span>
+                {tag && (
+                  <span
+                    className="max-w-[110px] shrink-0 truncate rounded px-1.5 text-[11px] font-medium leading-4"
+                    style={{ color: tag.color, background: `${tag.color}1f` }}
+                  >
+                    {tag.label}
+                  </span>
+                )}
                 {m.hasAttachments && <Paperclip size={13} className="text-gray-400" aria-label="Has attachments" />}
                 <span className={`shrink-0 text-xs ${unread ? "font-semibold text-gray-800" : "text-gray-500"}`}>
                   {until ? `⏰ ${shortDate(until)}` : shortDate(m.date)}

@@ -2,6 +2,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { useMail } from "./store";
 import { MAIL_SHORTCUTS } from "./shortcuts";
 import { MessageList } from "./MessageList";
+import { accountTags } from "./accountTag";
 import { ThreadView } from "./ThreadView";
 import { Composer } from "./Composer";
 import { FilterEditor } from "./FilterEditor";
@@ -118,6 +119,19 @@ export function MailView() {
               </option>
             ))}
           </select>
+          {s.activeAccountId === 0 && s.accounts.length > 1 && (
+            <ul className="mt-2 space-y-0.5 px-1 text-xs text-gray-600">
+              {s.accounts.map((a) => {
+                const t = accountTags(s.accounts).get(a.id)!;
+                return (
+                  <li key={a.id} className="flex items-center gap-2" title={a.email}>
+                    <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: t.color }} />
+                    <span className="truncate">{a.email}</span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
           <div className="mt-2 flex gap-1">
             <button className="btn btn-ghost flex-1 justify-center text-xs" onClick={() => void s.addAccount()} disabled={s.busy}>
               Add account
