@@ -114,8 +114,30 @@ pub fn open_route(app: &AppHandle, route: Option<Route>) {
 
 pub fn focus_main(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
-        let _ = w.unminimize();
         let _ = w.show();
+        let _ = w.unminimize();
+        // Windows refuses focus to a background process, so a window shown
+        // from the tray opened behind whatever the user was in and looked
+        // like nothing happened. Raising it topmost and back is allowed and
+        // puts it in front; set_focus below then gets keyboard focus where
+        // Windows permits it.
+        #[cfg(windows)]
+        {
+            let _ = w.set_always_on_top(true);
+            let _ = w.set_always_on_top(false);
+            // In testing Windows sometimes minimised the window again a
+            // second or two after a restore from the tray; put it back.
+            let w2 = w.clone();
+            std::thread::spawn(move || {
+                for ms in [800, 2500] {
+                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                    if w2.is_minimized().unwrap_or(false) {
+                        let _ = w2.unminimize();
+                        let _ = w2.set_focus();
+                    }
+                }
+            });
+        }
         // On GNOME/Wayland a focus request without an activation token is
         // ignored and the shell shows "App is ready" instead. Honour a token
         // if the notification server (or a second-instance launch) gave us one.
