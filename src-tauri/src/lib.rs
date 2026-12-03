@@ -148,6 +148,28 @@ fn show_main(app: &AppHandle) {
     notify::focus_main(app);
 }
 
+/// Whether some build (normally the installed app) already handles
+/// `conecta://`.
+#[cfg(any(windows, target_os = "linux"))]
+fn scheme_has_handler() -> bool {
+    #[cfg(windows)]
+    {
+        std::process::Command::new("reg")
+            .args(["query", r"HKCU\Software\Classes\conecta\shell\open\command"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map_or(false, |s| s.success())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-mime")
+            .args(["query", "default", "x-scheme-handler/conecta"])
+            .output()
+            .map_or(false, |o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+    }
+}
+
 /// Passed by the login item so the app starts in the tray.
 const MINIMIZED_ARG: &str = "--minimized";
 
@@ -329,7 +351,10 @@ pub fn run() {
             #[cfg(any(windows, target_os = "linux"))]
             {
                 use tauri_plugin_deep_link::DeepLinkExt;
-                if cfg!(debug_assertions) {
+                // Only claim the scheme when nothing owns it: a test build
+                // running beside the installed app must not take over its
+                // notification clicks.
+                if cfg!(debug_assertions) && !scheme_has_handler() {
                     let _ = app.deep_link().register_all();
                 }
                 if let Ok(Some(urls)) = app.deep_link().get_current() {
